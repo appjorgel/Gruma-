@@ -93,6 +93,7 @@ function h(tag, props, ...kids) {
   kids.flat(Infinity).forEach(c => { if (c == null || c === false) return; e.append(c.nodeType ? c : document.createTextNode(c)); });
   return e;
 }
+const r2 = x => Math.round(x * 100) / 100;
 const num = x => { const n = Number(String(x).replace(',', '.')); return isFinite(n) && String(x).trim() !== '' ? n : NaN; };
 const r3 = x => Math.round(x * 1000) / 1000;
 const fm = n => Number(n || 0).toLocaleString('es', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -479,24 +480,60 @@ function pantallaVender() {
     });
     const nro = h('input', { type: 'text', placeholder: 'Nº de operación', autocomplete: 'off' });
     const tel = h('input', { type: 'tel', placeholder: 'Teléfono del cliente', autocomplete: 'off' });
-    const extra = h('div', { style: 'display:none;margin-top:8px' }, nro, h('div', { style: 'height:8px' }), tel);
-    const seg = h('div', { class: 'seg', style: 'margin-top:8px' },
-      h('label', null, h('input', { type: 'radio', name: 'fp', value: 'efectivo', checked: forma === 'efectivo', onchange: () => { forma = 'efectivo'; extra.style.display = 'none'; } }), 'Efectivo'),
-      h('label', null, h('input', { type: 'radio', name: 'fp', value: 'transferencia', checked: forma === 'transferencia', onchange: () => { forma = 'transferencia'; extra.style.display = 'block'; } }), 'Transferencia'));
-    if (forma === 'transferencia') extra.style.display = 'block';
+    const modo = h('select', null, h('option', { value: 'monto' }, 'Monto por transferencia'), h('option', { value: 'pct' }, '% por transferencia'));
+    const mix = h('input', { type: 'text', inputmode: 'decimal', placeholder: 'Monto', autocomplete: 'off' });
+    const pago = h('input', { type: 'text', inputmode: 'decimal', placeholder: 'Efectivo recibido (opcional)', autocomplete: 'off' });
+    const rm = h('div', { class: 'ayuda', style: 'margin-top:6px;font-weight:600' });
+    const rv = h('div', { class: 'ayuda', style: 'margin-top:6px;font-weight:700' });
+    const bMix = h('div', { style: 'margin-top:8px' }, modo, h('div', { style: 'height:8px' }), mix, rm);
+    const bTr = h('div', { style: 'margin-top:8px' }, nro, h('div', { style: 'height:8px' }), tel);
+    const bEf = h('div', { style: 'margin-top:8px' }, pago, rv);
+    const calc = () => {
+      let t = 0, e = total;
+      if (forma === 'transferencia') { t = total; e = 0; }
+      else if (forma === 'mixto') {
+        const x = num(mix.value);
+        t = isNaN(x) ? 0 : (modo.value === 'pct' ? r2(total * x / 100) : r2(x));
+        e = r2(total - t);
+        rm.textContent = (t > 0 && t < total) ? 'Transferencia: ' + fm(t) + ' · Efectivo: ' + fm(e) : (mix.value ? 'La transferencia debe ser mayor que 0 y menor que ' + fm(total) : '');
+      }
+      const rc = num(pago.value);
+      if (e > 0 && pago.value.trim() && !isNaN(rc)) rv.textContent = rc >= e ? 'Vuelto: ' + fm(r2(rc - e)) : 'Falta: ' + fm(r2(e - rc));
+      else rv.textContent = e > 0 && forma !== 'transferencia' ? 'A cobrar en efectivo: ' + fm(e) : '';
+      return { t, e };
+    };
+    const mostrar = () => {
+      bMix.style.display = forma === 'mixto' ? 'block' : 'none';
+      bTr.style.display = forma !== 'efectivo' ? 'block' : 'none';
+      bEf.style.display = forma !== 'transferencia' ? 'block' : 'none';
+      calc();
+    };
+    [mix, pago].forEach(x => x.addEventListener('input', calc)); modo.addEventListener('change', () => { mix.placeholder = modo.value === 'pct' ? '% (ej. 50)' : 'Monto'; calc(); });
+    const opcion = (v, t) => h('label', null, h('input', { type: 'radio', name: 'fp', value: v, checked: forma === v, onchange: () => { forma = v; mostrar(); } }), t);
+    const seg = h('div', { class: 'seg', style: 'margin-top:8px' }, opcion('efectivo', 'Efectivo'), opcion('transferencia', 'Transferencia'), opcion('mixto', 'Mixto'));
     const reg = h('button', { class: 'btn blk', style: 'margin-top:10px', onclick: async () => {
-      if (forma === 'transferencia') {
+      const { t, e } = calc();
+      if (forma === 'mixto' && !(t > 0 && t < total)) { aviso('En pago mixto, la transferencia debe ser mayor que 0 y menor que el total.', 'err'); mix.focus(); return; }
+      if (forma !== 'efectivo') {
         if (!nro.value.trim()) { aviso('Escriba el número de operación de la transferencia.', 'err'); nro.focus(); return; }
         if (tel.value.replace(/\D/g, '').length < 8) { aviso('Escriba el teléfono del cliente (8 dígitos o más).', 'err'); tel.focus(); return; }
       }
+      let rc = null;
+      if (forma !== 'transferencia' && pago.value.trim()) {
+        rc = num(pago.value);
+        if (isNaN(rc) || rc < e) { aviso('El efectivo recibido es menor que lo que se debe cobrar (' + fm(e) + ').', 'err'); pago.focus(); return; }
+      }
       reg.disabled = true;
       const op = { tipo: 'venta', lineas: S.cart.map(l => ({ idProd: l.idProd, cant: l.cant })), forma };
-      if (forma === 'transferencia') { op.nroOp = nro.value.trim(); op.telefono = tel.value.trim(); }
-      const tot = total;
+      if (forma !== 'efectivo') { op.nroOp = nro.value.trim(); op.telefono = tel.value.trim(); }
+      if (forma === 'mixto') op.montoTransf = t;
+      if (rc !== null) op.recibido = rc;
+      const tot = total, vuelto = rc !== null ? r2(rc - e) : 0;
       S.cart = []; forma = 'efectivo';
-      await operar(op, 'Venta de ' + fm(tot));
+      await operar(op, 'Venta de ' + fm(tot) + (vuelto > 0 ? ' · vuelto ' + fm(vuelto) : ''));
     } }, 'Registrar venta · ' + fm(total));
-    carro.append(h('h3', null, 'Venta actual'), ...lineas, seg, extra, reg);
+    mostrar();
+    carro.append(h('h3', null, 'Venta actual'), ...lineas, seg, bMix, bTr, bEf, reg);
   }
   lista(); cuenta();
   cont.append(h('div', { style: 'margin-bottom:10px' }, busca), lst, carro);
@@ -542,7 +579,7 @@ function pantallaResumen() {
   if (R.items.length) c.append(h('div', { class: 'card' }, h('h3', null, 'Productos vendidos'), h('table', null,
     h('tr', null, h('th', null, 'Producto'), h('th', { class: 'n' }, 'Cant.'), h('th', { class: 'n' }, 'Importe'), esAdmin() ? h('th', { class: 'n' }, 'Gan.') : null),
     R.items.map(i => h('tr', null, h('td', null, i.d), h('td', { class: 'n' }, fq(i.cant) + ' ' + i.um), h('td', { class: 'n' }, fm(i.imp)), esAdmin() ? h('td', { class: 'n' }, fm(i.gan)) : null)))));
-  if (R.transf.length) c.append(h('div', { class: 'card' }, h('h3', null, 'Transferencias recibidas'), R.transf.map(t => h('div', { class: 'item' }, h('div', { class: 'g' }, h('div', { class: 'n' }, 'Operación ' + t.nro), h('div', { class: 's' }, 'Tel. ' + t.tel + ' · ' + hora(t.fecha))), h('div', { class: 'r' }, fm(t.importe))))));
+  if (R.transf.length) c.append(h('div', { class: 'card' }, h('h3', null, 'Transferencias recibidas'), R.transf.map(t => h('div', { class: 'item' }, h('div', { class: 'g' }, h('div', { class: 'n' }, 'Operación ' + t.nro), h('div', { class: 's' }, 'Tel. ' + t.tel + ' · ' + hora(t.fecha) + (t.mixto ? ' · pago mixto, total ' + fm(t.total) : ''))), h('div', { class: 'r' }, fm(t.importe))))));
   if (esAdmin() && R.listaRetiros.length) c.append(h('div', { class: 'card' }, h('h3', null, 'Retiros del punto'), R.listaRetiros.map(t => h('div', { class: 'item' }, h('div', { class: 'g' }, h('div', { class: 'n' }, t.concepto), h('div', { class: 's' }, t.usuario)), h('div', { class: 'r' }, fm(t.importe))))));
   return c;
 }
