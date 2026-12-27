@@ -542,6 +542,19 @@ function pantallaRecibir() {
 }
 
 /* ===================== RESUMEN DEL DIA ===================== */
+function informesInventarioAdmin() {
+  const R = resumenInv();
+  const fila = (n, x, neg) => h('tr', null, h('td', null, neg ? h('b', null, n) : n), h('td', { class: 'n' }, fm(x.c)), h('td', { class: 'n' }, fm(x.v)), h('td', { class: 'n' }, neg ? h('b', null, fm(x.g)) : fm(x.g)));
+  return [h('div', { class: 'card' }, h('h3', null, 'Resumen del inventario'),
+      h('table', null, h('tr', null, h('th', null, ''), h('th', { class: 'n' }, 'A costo'), h('th', { class: 'n' }, 'A venta'), h('th', { class: 'n' }, 'Ganancia est.')),
+        fila('Tienda', R.t), fila('Almacén', R.a), fila('Total', R.tot, true)),
+      h('div', { class: 'ayuda', style: 'margin-top:6px' }, 'Al ' + fdia(hoy()) + ' · ' + R.n + ' producto(s) activos.')),
+    h('div', { class: 'card' }, h('h3', null, 'Guardar o enviar el inventario'),
+      btnPDF('Guardar PDF en el teléfono', () => pdfInventario('guardar')),
+      btnPDF('Enviar PDF por WhatsApp', () => pdfInventario('compartir')),
+      h('button', { class: 'btn sec blk', style: 'margin-top:8px', onclick: inventarioWhatsApp }, '💬 Enviar solo el resumen por WhatsApp (texto)'),
+      btnPDF('Hoja de conteo físico en PDF', pdfHojaConteo))];
+}
 function pantallaResumen() {
   const c = h('div', null);
   const acum = S.modoRes !== 'dia';
@@ -551,7 +564,7 @@ function pantallaResumen() {
   const fecha = h('input', { type: 'date', value: S.dia, max: hoy(), onchange: e => { S.dia = e.target.value || hoy(); sincronizar().then(() => render()); } });
   c.append(modo, h('div', { class: 'fila2' }, h('div', { style: 'flex:1' }, acum ? h('div', { class: 'ayuda' }, 'Todo lo vendido desde ' + (S.snap && S.snap.acum && S.snap.acum.desde ? 'el último cierre (' + fdia(S.snap.acum.desde.slice(0, 10)) + ' ' + hora(S.snap.acum.desde) + ')' : 'el inicio, aún no hay cierres')) : fecha), h('button', { class: 'btn sec peq', onclick: () => sincronizar() }, '↻')));
   const R = acum ? (S.snap && S.snap.acum) : (S.snap && S.snap.resumen && S.snap.resumen.dia === S.dia ? S.snap.resumen : null);
-  if (!R) { c.append(h('div', { class: 'card vacio' }, 'Descargando el resumen…')); return c; }
+  if (!R) { c.append(h('div', { class: 'card vacio' }, 'Descargando el resumen…')); if (esAdmin()) c.append(...informesInventarioAdmin()); return c; }
   const pend = pendientesDe('venta').filter(o => acum || o.dia === S.dia);
   let pt = 0; const V = vista();
   pend.forEach(o => o.lineas.forEach(l => { const p = V.prods.find(x => x.id === l.idProd); if (p) pt += l.cant * p.pv; }));
@@ -566,6 +579,7 @@ function pantallaResumen() {
     R.items.map(i => h('tr', null, h('td', null, i.d), h('td', { class: 'n' }, fq(i.cant) + ' ' + i.um), h('td', { class: 'n' }, fm(i.imp)), esAdmin() ? h('td', { class: 'n' }, fm(i.gan)) : null)))));
   if (R.transf.length) c.append(h('div', { class: 'card' }, h('h3', null, 'Transferencias recibidas'), R.transf.map(t => h('div', { class: 'item' }, h('div', { class: 'g' }, h('div', { class: 'n' }, (t.nro ? 'Operación ' + t.nro : 'Transferencia')), h('div', { class: 's' }, 'Tel. ' + t.tel + ' · ' + hora(t.fecha) + (t.mixto ? ' · pago mixto, total ' + fm(t.total) : ''))), h('div', { class: 'r' }, fm(t.importe))))));
   if (esAdmin() && R.listaRetiros.length) c.append(h('div', { class: 'card' }, h('h3', null, 'Retiros del punto'), R.listaRetiros.map(t => h('div', { class: 'item' }, h('div', { class: 'g' }, h('div', { class: 'n' }, t.concepto), h('div', { class: 's' }, t.usuario)), h('div', { class: 'r' }, fm(t.importe))))));
+  if (esAdmin()) c.append(...informesInventarioAdmin());
   return c;
 }
 
@@ -592,18 +606,8 @@ function pantallaInventario() {
   c.append(h('div', { class: 'fila2', style: 'margin-bottom:10px' }, h('div', { style: 'flex:1' }, busca),
     admin ? h('button', { class: 'btn', onclick: nuevoProducto }, '＋ Nuevo') : null));
   if (admin) {
-    const R = resumenInv();
-    const fila = (n, x, neg) => h('tr', null, h('td', null, neg ? h('b', null, n) : n), h('td', { class: 'n' }, fm(x.c)), h('td', { class: 'n' }, fm(x.v)), h('td', { class: 'n' }, neg ? h('b', null, fm(x.g)) : fm(x.g)));
-    c.append(h('div', { class: 'card' }, h('h3', null, 'Resumen del inventario'),
-      h('table', null, h('tr', null, h('th', null, ''), h('th', { class: 'n' }, 'A costo'), h('th', { class: 'n' }, 'A venta'), h('th', { class: 'n' }, 'Ganancia est.')),
-        fila('Tienda', R.t), fila('Almacén', R.a), fila('Total', R.tot, true)),
-      h('div', { class: 'ayuda', style: 'margin-top:6px' }, 'Al ' + fdia(hoy()) + ' · ' + R.n + ' producto(s) activos. Toque un producto para operar.'),
-      h('label', { class: 'f', style: 'display:flex;gap:8px;align-items:center' }, h('input', { type: 'checkbox', style: 'width:auto', checked: S.verInact, onchange: e => { S.verInact = e.target.checked; pintar(); } }), 'Mostrar inactivos')));
-    c.append(h('div', { class: 'card' }, h('h3', null, 'Guardar o enviar'),
-      btnPDF('Guardar PDF en el teléfono', () => pdfInventario('guardar')),
-      btnPDF('Enviar PDF por WhatsApp', () => pdfInventario('compartir')),
-      h('button', { class: 'btn sec blk', style: 'margin-top:8px', onclick: inventarioWhatsApp }, '💬 Enviar solo el resumen por WhatsApp (texto)'),
-      btnPDF('Hoja de conteo físico en PDF', pdfHojaConteo)));
+    c.append(h('div', { class: 'card' }, h('label', { class: 'f', style: 'display:flex;gap:8px;align-items:center;margin:0' }, h('input', { type: 'checkbox', style: 'width:auto', checked: S.verInact, onchange: e => { S.verInact = e.target.checked; pintar(); } }), 'Mostrar inactivos'),
+      h('div', { class: 'ayuda', style: 'margin-top:6px' }, 'Toque un producto para operar. El resumen de valores y los PDF están en la pestaña Resumen.')));
   } else c.append(btnPDF('Inventario en PDF (WhatsApp)', pdfInventario));
   pintar(); c.append(lst);
   return c;
