@@ -592,14 +592,19 @@ function pantallaInventario() {
   c.append(h('div', { class: 'fila2', style: 'margin-bottom:10px' }, h('div', { style: 'flex:1' }, busca),
     admin ? h('button', { class: 'btn', onclick: nuevoProducto }, '＋ Nuevo') : null));
   if (admin) {
-    let vc = 0, vv = 0;
-    V.prods.filter(p => p.act).forEach(p => { const q = p.st + (p.sa || 0); vc += q * p.costo; vv += q * p.pv; });
-    c.append(h('div', { class: 'card' }, h('div', { class: 'grid2' }, h('div', { class: 'kpi' }, h('small', null, 'Valor a costo'), h('b', null, fm(vc))), h('div', { class: 'kpi' }, h('small', null, 'Valor a venta'), h('b', null, fm(vv)))),
-      h('div', { class: 'ayuda', style: 'margin-top:6px' }, 'Ganancia estimada: ' + fm(vv - vc) + ' (tienda + almacén). Toque un producto para operar.'),
+    const R = resumenInv();
+    const fila = (n, x, neg) => h('tr', null, h('td', null, neg ? h('b', null, n) : n), h('td', { class: 'n' }, fm(x.c)), h('td', { class: 'n' }, fm(x.v)), h('td', { class: 'n' }, neg ? h('b', null, fm(x.g)) : fm(x.g)));
+    c.append(h('div', { class: 'card' }, h('h3', null, 'Resumen del inventario'),
+      h('table', null, h('tr', null, h('th', null, ''), h('th', { class: 'n' }, 'A costo'), h('th', { class: 'n' }, 'A venta'), h('th', { class: 'n' }, 'Ganancia est.')),
+        fila('Tienda', R.t), fila('Almacén', R.a), fila('Total', R.tot, true)),
+      h('div', { class: 'ayuda', style: 'margin-top:6px' }, 'Al ' + fdia(hoy()) + ' · ' + R.n + ' producto(s) activos. Toque un producto para operar.'),
       h('label', { class: 'f', style: 'display:flex;gap:8px;align-items:center' }, h('input', { type: 'checkbox', style: 'width:auto', checked: S.verInact, onchange: e => { S.verInact = e.target.checked; pintar(); } }), 'Mostrar inactivos')));
-  }
-  c.append(btnPDF(admin ? 'Inventario en PDF (WhatsApp)' : 'Inventario en PDF (WhatsApp)', pdfInventario));
-  if (admin) c.append(btnPDF('Hoja de conteo físico en PDF', pdfHojaConteo));
+    c.append(h('div', { class: 'card' }, h('h3', null, 'Guardar o enviar'),
+      btnPDF('Guardar PDF en el teléfono', () => pdfInventario('guardar')),
+      btnPDF('Enviar PDF por WhatsApp', () => pdfInventario('compartir')),
+      h('button', { class: 'btn sec blk', style: 'margin-top:8px', onclick: inventarioWhatsApp }, '💬 Enviar solo el resumen por WhatsApp (texto)'),
+      btnPDF('Hoja de conteo físico en PDF', pdfHojaConteo)));
+  } else c.append(btnPDF('Inventario en PDF (WhatsApp)', pdfInventario));
   pintar(); c.append(lst);
   return c;
 }
@@ -742,15 +747,15 @@ function crearPDF(opc) {
   for (let i = 0; i < out.length; i++) bytes[i] = out.charCodeAt(i) & 255;
   return bytes;
 }
-async function entregarPDF(bytes, nombre, titulo) {
+async function entregarPDF(bytes, nombre, titulo, soloGuardar) {
   const file = new File([bytes], nombre, { type: 'application/pdf' });
   try {
-    if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: titulo }); return; }
+    if (!soloGuardar && navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: titulo }); return; }
   } catch (e) { if (e && e.name === 'AbortError') return; }
   const url = URL.createObjectURL(file), a = h('a', { href: url, download: nombre });
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
-  aviso('PDF guardado en Descargas. Ábralo desde ahí y compártalo por WhatsApp.', 'ok', 9000);
+  aviso('PDF guardado en Descargas. Ábralo desde ahí' + (soloGuardar ? '.' : ' y compártalo por WhatsApp.'), 'ok', 9000);
 }
 const cabPDF = () => [nombreNeg() + ' · ' + fdia(hoy()) + ' ' + isoLocal(new Date()).slice(11, 16), 'Generado por: ' + S.sesion.usuario];
 function pdfHojaConteo() {
@@ -760,7 +765,25 @@ function pdfHojaConteo() {
     filas: ps.map(p => [p.d, p.um, '']), casilla: 2, pie: ['Contó: ____________________    Fecha: ____ / ____ / ________'] });
   return entregarPDF(b, 'conteo_' + hoy() + '.pdf', 'Hoja de conteo');
 }
-function pdfInventario() {
+function resumenInv() {
+  const ps = vista().prods.filter(p => p.act), z = () => ({ c: 0, v: 0 });
+  const t = z(), a = z();
+  ps.forEach(p => { t.c += p.st * (p.costo || 0); t.v += p.st * p.pv; a.c += (p.sa || 0) * (p.costo || 0); a.v += (p.sa || 0) * p.pv; });
+  const tot = { c: t.c + a.c, v: t.v + a.v };
+  [t, a, tot].forEach(x => { x.c = Math.round(x.c * 100) / 100; x.v = Math.round(x.v * 100) / 100; x.g = Math.round((x.v - x.c) * 100) / 100; });
+  return { t, a, tot, n: ps.length };
+}
+const lineaRes = (n, x) => n + ': costo ' + fm(x.c) + ' · venta ' + fm(x.v) + ' · ganancia ' + fm(x.g);
+function textoInventario() {
+  const R = resumenInv();
+  return ['*' + nombreNeg() + '*', 'Inventario al ' + fdia(hoy()) + ' ' + isoLocal(new Date()).slice(11, 16), '',
+    lineaRes('Tienda', R.t), lineaRes('Almacén', R.a), lineaRes('TOTAL', R.tot)].join('\n');
+}
+function inventarioWhatsApp() {
+  // abre WhatsApp con el resumen escrito (no necesita adjuntar nada)
+  window.open('https://wa.me/?text=' + encodeURIComponent(textoInventario()), '_blank');
+}
+function pdfInventario(modo) {
   const adm = esAdmin(), ps = vista().prods.filter(p => p.act && (adm || p.st > 0));
   let vc = 0, vv = 0; ps.forEach(p => { const q = p.st + (p.sa || 0); vc += q * (p.costo || 0); vv += q * p.pv; });
   const opc = adm
@@ -769,8 +792,10 @@ function pdfInventario() {
         pie: ['Valor total a costo: ' + fm(vc) + '   ·   a venta: ' + fm(vv) + '   ·   ganancia estimada: ' + fm(vv - vc)] }
     : { cols: [{ t: 'Producto', w: 0.52 }, { t: 'U/M', w: 0.10, al: 'c' }, { t: 'Existencia', w: 0.19, al: 'r' }, { t: 'Precio', w: 0.19, al: 'r' }],
         filas: ps.map(p => [p.d, p.um, fq(p.st), fm(p.pv)]), pie: [] };
-  const b = crearPDF(Object.assign({ titulo: 'Inventario de la tienda', lineas: cabPDF() }, opc));
-  return entregarPDF(b, 'inventario_' + hoy() + '.pdf', 'Inventario');
+  const R = resumenInv();
+  const lin = adm ? cabPDF().concat(['RESUMEN', lineaRes('Tienda', R.t), lineaRes('Almacén', R.a), lineaRes('TOTAL', R.tot)]) : cabPDF();
+  const b = crearPDF(Object.assign({ titulo: adm ? 'Inventario: tienda y almacén' : 'Inventario de la tienda', lineas: lin }, opc));
+  return entregarPDF(b, 'inventario_' + hoy() + '.pdf', 'Inventario', modo === 'guardar');
 }
 function pdfInforme(inf) {
   const adm = esAdmin();
