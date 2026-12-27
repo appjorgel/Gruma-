@@ -194,11 +194,6 @@ async function sincronizar(opc) {
 
 function avisarNovedades(nuevo) {
   try {
-    const atr = (() => { const sv = S.snap; S.snap = nuevo; const r = cierreAtrasado(); S.snap = sv; return r; })();
-    if (atr && LS.get('recordatorio.' + S.sesion.usuario, '') !== hoy()) {
-      LS.set('recordatorio.' + S.sesion.usuario, hoy());
-      aviso('⏰ Falta el cierre del punto: hay ventas desde el ' + fdia(atr) + ' sin cierre.', 'warn', 15000);
-    }
     let vistos = LS.get('avisados.' + S.sesion.usuario, null);
     if (vistos === null) { vistos = (nuevo.informes || []).map(x => 'i' + x.id); LS.set('avisados.' + S.sesion.usuario, vistos); }
     const ids = [];
@@ -387,9 +382,6 @@ function banners() {
   } else if (!S.enLinea) {
     out.push(h('div', { class: 'banner b-off' }, h('div', null, h('b', null, 'Sin conexión'), 'Trabajando con los últimos datos descargados (' + hora(S.ultSync) + ').')));
   }
-  const atr = cierreAtrasado();
-  if (atr) out.push(h('div', { class: 'banner b-rech' }, h('div', null, h('b', null, '⏰ Falta el cierre del punto'), 'Hay ventas desde el ' + fdia(atr) + ' sin cierre. ' + (esAdmin() ? 'Pídale al dependiente que cuente el inventario.' : 'Cuando pueda, cuente el inventario y envíe el cierre.')),
-    esAdmin() ? null : h('div', { class: 'acc' }, h('button', { class: 'btn peq pel', onclick: () => { S.tab = 'cierre'; render(); window.scrollTo(0, 0); } }, 'Hacer cierre'))));
   if (esAdmin() && S.snap) {
     const yaRev = new Set(pendientesDe('revisar_cierre').map(o => o.idCierre));
     const np = (S.snap.cierres || []).filter(x => !yaRev.has(x.id)).length;
@@ -401,16 +393,6 @@ function banners() {
       h('div', { class: 'acc' }, h('button', { class: 'btn peq pel', onclick: verRechazadas }, 'Revisar'))));
   }
   return out;
-}
-/* Alerta: hubo ventas en un día anterior y desde entonces no se ha hecho el cierre del punto */
-function cierreAtrasado() {
-  if (!S.snap) return '';
-  let uv = S.snap.ultimaVenta || '';
-  S.cola.forEach(o => { if (o.tipo === 'venta' && (o.ts || '') > uv) uv = o.ts; });
-  let uc = S.snap.ultimoCierre || '';
-  S.cola.forEach(o => { if (o.tipo === 'conteo_dia' && (o.ts || '') > uc) uc = o.ts; });
-  if (uv && uc < uv && uv.slice(0, 10) < hoy()) return uv.slice(0, 10);
-  return '';
 }
 function descOp(o) {
   const m = { venta: 'Venta', recibir_traslado: 'Recepción de traslado', conteo_dia: 'Conteo del día', traslado: 'Traslado a tienda', entrada_almacen: 'Entrada a almacén', ajuste: 'Ajuste',
@@ -478,7 +460,7 @@ function pantallaVender() {
         h('button', { class: 'q', onclick: () => { l.cant = r3(l.cant - 1); if (l.cant <= 0) S.cart.splice(i, 1); lista(); cuenta(); } }, '−'), inp,
         h('button', { class: 'q', onclick: () => { if (l.cant + 1 > p.st) { aviso('Máximo disponible: ' + fq(p.st) + ' ' + p.um, 'warn'); return; } l.cant = r3(l.cant + 1); lista(); cuenta(); } }, '+'));
     });
-    const nro = h('input', { type: 'text', placeholder: 'Nº de operación', autocomplete: 'off' });
+    const nro = h('input', { type: 'text', placeholder: 'Nº de operación (opcional)', autocomplete: 'off' });
     const tel = h('input', { type: 'tel', placeholder: 'Teléfono del cliente', autocomplete: 'off' });
     const modo = h('select', null, h('option', { value: 'monto' }, 'Monto por transferencia'), h('option', { value: 'pct' }, '% por transferencia'));
     const mix = h('input', { type: 'text', inputmode: 'decimal', placeholder: 'Monto', autocomplete: 'off' });
@@ -515,7 +497,6 @@ function pantallaVender() {
       const { t, e } = calc();
       if (forma === 'mixto' && !(t > 0 && t < total)) { aviso('En pago mixto, la transferencia debe ser mayor que 0 y menor que el total.', 'err'); mix.focus(); return; }
       if (forma !== 'efectivo') {
-        if (!nro.value.trim()) { aviso('Escriba el número de operación de la transferencia.', 'err'); nro.focus(); return; }
         if (tel.value.replace(/\D/g, '').length < 8) { aviso('Escriba el teléfono del cliente (8 dígitos o más).', 'err'); tel.focus(); return; }
       }
       let rc = null;
@@ -525,7 +506,7 @@ function pantallaVender() {
       }
       reg.disabled = true;
       const op = { tipo: 'venta', lineas: S.cart.map(l => ({ idProd: l.idProd, cant: l.cant })), forma };
-      if (forma !== 'efectivo') { op.nroOp = nro.value.trim(); op.telefono = tel.value.trim(); }
+      if (forma !== 'efectivo') { if (nro.value.trim()) op.nroOp = nro.value.trim(); op.telefono = tel.value.trim(); }
       if (forma === 'mixto') op.montoTransf = t;
       if (rc !== null) op.recibido = rc;
       const tot = total, vuelto = rc !== null ? r2(rc - e) : 0;
@@ -563,15 +544,19 @@ function pantallaRecibir() {
 /* ===================== RESUMEN DEL DIA ===================== */
 function pantallaResumen() {
   const c = h('div', null);
+  const acum = S.modoRes !== 'dia';
+  const modo = h('div', { class: 'seg', style: 'margin-bottom:8px' },
+    h('label', null, h('input', { type: 'radio', name: 'mr', checked: acum, onchange: () => { S.modoRes = 'acum'; render(); } }), 'Desde el último cierre'),
+    h('label', null, h('input', { type: 'radio', name: 'mr', checked: !acum, onchange: () => { S.modoRes = 'dia'; render(); } }), 'Un día'));
   const fecha = h('input', { type: 'date', value: S.dia, max: hoy(), onchange: e => { S.dia = e.target.value || hoy(); sincronizar().then(() => render()); } });
-  c.append(h('div', { class: 'fila2' }, h('div', { style: 'flex:1' }, fecha), h('button', { class: 'btn sec peq', onclick: () => sincronizar() }, '↻')));
-  const R = S.snap && S.snap.resumen && S.snap.resumen.dia === S.dia ? S.snap.resumen : null;
-  if (!R) { c.append(h('div', { class: 'card vacio' }, 'Descargando el resumen de ' + fdia(S.dia) + '…')); return c; }
-  const pend = pendientesDe('venta').filter(o => o.dia === S.dia);
+  c.append(modo, h('div', { class: 'fila2' }, h('div', { style: 'flex:1' }, acum ? h('div', { class: 'ayuda' }, 'Todo lo vendido desde ' + (S.snap && S.snap.acum && S.snap.acum.desde ? 'el último cierre (' + fdia(S.snap.acum.desde.slice(0, 10)) + ' ' + hora(S.snap.acum.desde) + ')' : 'el inicio, aún no hay cierres')) : fecha), h('button', { class: 'btn sec peq', onclick: () => sincronizar() }, '↻')));
+  const R = acum ? (S.snap && S.snap.acum) : (S.snap && S.snap.resumen && S.snap.resumen.dia === S.dia ? S.snap.resumen : null);
+  if (!R) { c.append(h('div', { class: 'card vacio' }, 'Descargando el resumen…')); return c; }
+  const pend = pendientesDe('venta').filter(o => acum || o.dia === S.dia);
   let pt = 0; const V = vista();
   pend.forEach(o => o.lineas.forEach(l => { const p = V.prods.find(x => x.id === l.idProd); if (p) pt += l.cant * p.pv; }));
   const k = (t, v) => h('div', { class: 'kpi' }, h('small', null, t), h('b', null, v));
-  c.append(h('div', { class: 'card' }, h('h3', null, 'Resumen del ' + fdia(R.dia)),
+  c.append(h('div', { class: 'card' }, h('h3', null, acum ? 'Resumen acumulado' : 'Resumen del ' + fdia(R.dia)),
     h('div', { class: 'grid2' }, k('Vendido', fm(R.vendido)), k('Ventas', R.ventas), k('En efectivo', fm(R.efectivo)), k('Por transferencia', fm(R.transferencias)),
       esAdmin() ? k('Retiros del punto', fm(R.retiros)) : null, esAdmin() ? k('Efectivo neto', fm(R.efectivoNeto)) : null,
       esAdmin() ? k('Ganancia', fm(R.ganancia)) : null),
@@ -579,7 +564,7 @@ function pantallaResumen() {
   if (R.items.length) c.append(h('div', { class: 'card' }, h('h3', null, 'Productos vendidos'), h('table', null,
     h('tr', null, h('th', null, 'Producto'), h('th', { class: 'n' }, 'Cant.'), h('th', { class: 'n' }, 'Importe'), esAdmin() ? h('th', { class: 'n' }, 'Gan.') : null),
     R.items.map(i => h('tr', null, h('td', null, i.d), h('td', { class: 'n' }, fq(i.cant) + ' ' + i.um), h('td', { class: 'n' }, fm(i.imp)), esAdmin() ? h('td', { class: 'n' }, fm(i.gan)) : null)))));
-  if (R.transf.length) c.append(h('div', { class: 'card' }, h('h3', null, 'Transferencias recibidas'), R.transf.map(t => h('div', { class: 'item' }, h('div', { class: 'g' }, h('div', { class: 'n' }, 'Operación ' + t.nro), h('div', { class: 's' }, 'Tel. ' + t.tel + ' · ' + hora(t.fecha) + (t.mixto ? ' · pago mixto, total ' + fm(t.total) : ''))), h('div', { class: 'r' }, fm(t.importe))))));
+  if (R.transf.length) c.append(h('div', { class: 'card' }, h('h3', null, 'Transferencias recibidas'), R.transf.map(t => h('div', { class: 'item' }, h('div', { class: 'g' }, h('div', { class: 'n' }, (t.nro ? 'Operación ' + t.nro : 'Transferencia')), h('div', { class: 's' }, 'Tel. ' + t.tel + ' · ' + hora(t.fecha) + (t.mixto ? ' · pago mixto, total ' + fm(t.total) : ''))), h('div', { class: 'r' }, fm(t.importe))))));
   if (esAdmin() && R.listaRetiros.length) c.append(h('div', { class: 'card' }, h('h3', null, 'Retiros del punto'), R.listaRetiros.map(t => h('div', { class: 'item' }, h('div', { class: 'g' }, h('div', { class: 'n' }, t.concepto), h('div', { class: 's' }, t.usuario)), h('div', { class: 'r' }, fm(t.importe))))));
   return c;
 }
