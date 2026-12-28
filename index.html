@@ -125,13 +125,18 @@ const S = {
   rech: LS.get('rech', []),            // operaciones rechazadas por el servidor
   conocidos: LS.get('conocidos', {}),  // credenciales verificadas para entrar sin conexion
   ultSync: LS.get('ultSync', ''),
-  tab: '', dia: hoy(), enLinea: true, sincronizando: false, ultFallo: 0, cart: [], filtro: '', verInact: false
+  tiendaSel: LS.get('tienda', 0), tab: '', dia: hoy(), enLinea: true, sincronizando: false, ultFallo: 0, cart: [], filtro: '', verInact: false
 };
 function guardar() {
   LS.set('sesion', S.sesion); LS.set('snap', S.snap); LS.set('cola', S.cola); LS.set('dueno', S.dueno);
   LS.set('rech', S.rech); LS.set('conocidos', S.conocidos); LS.set('ultSync', S.ultSync);
 }
 const esAdmin = () => S.sesion && S.sesion.rol === 'admin';
+const tiendas = () => (S.snap && S.snap.tiendas) || [];
+const tiendasAct = () => tiendas().filter(t => t.activa);
+const nomT = id => { const t = tiendas().find(x => x.id === Number(id)); return t ? t.nombre : 'Tienda ' + id; };
+const opsTiendas = (todas) => (todas ? [['0', 'Todas las tiendas']] : []).concat(tiendasAct().map(t => [String(t.id), t.nombre]));
+const tiendaPorDefecto = () => (S.tiendaSel && tiendasAct().some(t => t.id === S.tiendaSel)) ? S.tiendaSel : (tiendasAct()[0] ? tiendasAct()[0].id : 0);
 
 /* ===================== avisos en pantalla ===================== */
 function aviso(texto, tipo, ms) {
@@ -162,7 +167,7 @@ async function sincronizar(opc) {
     S.sincronizando = true; pintarEstado();
     const lote = S.cola.slice();
     try {
-      const res = await pedir({ accion: 'sync', usuario: S.sesion.usuario, token: S.sesion.token, ops: lote, dia: S.dia }, opc.rapido ? 8000 : 25000);
+      const res = await pedir({ accion: 'sync', usuario: S.sesion.usuario, token: S.sesion.token, ops: lote, dia: S.dia, tienda: esAdmin() ? S.tiendaSel : undefined }, opc.rapido ? 8000 : 25000);
       if (!res.ok) {
         if (res.codigo === 'auth') { aviso('Su clave ya no es válida. Entre de nuevo.', 'err'); S.sesion = null; guardar(); render(); return false; }
         throw new Error(res.error || 'Error del servidor');
@@ -234,21 +239,31 @@ async function operar(op, descripcion) {
 /* ===================== vista local = ultima descarga + pendientes ===================== */
 function vista() {
   const m = {};
-  (S.snap ? S.snap.productos : []).forEach(p => { m[p.id] = Object.assign({}, p); });
+  (S.snap ? S.snap.productos : []).forEach(p => { m[p.id] = Object.assign({}, p); if (p.ts) m[p.id].ts = JSON.parse(JSON.stringify(p.ts)); });
   let tr = S.snap ? S.snap.traslados.slice() : [];
+  const sT = (p, t) => p && p.ts && p.ts[t] ? p.ts[t] : null;
   S.cola.forEach(op => {
     const p = m[op.idProd];
     switch (op.tipo) {
       case 'venta': op.lineas.forEach(l => { if (m[l.idProd]) m[l.idProd].st = r3(m[l.idProd].st - l.cant); }); break;
       case 'recibir_traslado': {
         const t = tr.find(x => x.id === op.idTraslado);
-        if (t && m[t.idProd]) { m[t.idProd].st = r3(m[t.idProd].st + op.cantRecibida); if (m[t.idProd].sa !== undefined) m[t.idProd].sa = r3(m[t.idProd].sa + t.cant - op.cantRecibida); }
+        if (t && m[t.idProd]) {
+          const q = m[t.idProd];
+          if (q.ts) { if (q.ts[t.t]) q.ts[t.t].st = r3(q.ts[t.t].st + op.cantRecibida); q.sa = r3(q.sa + t.cant - op.cantRecibida); }
+          else q.st = r3(q.st + op.cantRecibida);
+        }
         tr = tr.filter(x => x !== t); break;
       }
       case 'traslado': if (p && p.sa !== undefined) p.sa = r3(p.sa - op.cant); break;
-      case 'entrada_almacen': if (p && p.sa !== undefined) { p.sa = r3(p.sa + op.cant); p.pv = op.precioVenta; } break;
-      case 'ajuste': if (p) { if (op.ubicacion === 'tienda') p.st = op.nueva; else if (p.sa !== undefined) p.sa = op.nueva; } break;
-      case 'fijar_precios': if (p) { p.costo = op.costo; p.pv = op.precioVenta; } break;
+      case 'entrada_almacen': if (p && p.sa !== undefined) { p.sa = r3(p.sa + op.cant); p.pb = op.precioVenta; if (op.aplicarTodas) Object.values(p.ts).forEach(x => { x.pv = op.precioVenta; }); } break;
+      case 'ajuste': if (p) { if (op.ubicacion === 'tienda') { const x = sT(p, op.tienda); if (x) x.st = op.nueva; } else if (p.sa !== undefined) p.sa = op.nueva; } break;
+      case 'devolver_almacen': if (p) { const x = sT(p, op.tienda); if (x) { x.st = r3(x.st - op.cant); p.sa = r3(p.sa + op.cant); } } break;
+      case 'fijar_precios': if (p) {
+        p.costo = op.costo;
+        if (op.tienda) { const x = sT(p, op.tienda); if (x) x.pv = op.precioVenta; }
+        else { p.pb = op.precioVenta; if (op.aplicarTodas && p.ts) Object.values(p.ts).forEach(x => { x.pv = op.precioVenta; }); }
+      } break;
     }
   });
   return { prods: Object.values(m).sort((a, b) => a.d.localeCompare(b.d, 'es')), traslados: tr };
@@ -370,6 +385,10 @@ function barraSuperior() {
   return h('header', { class: 'top' },
     h('div', { class: 'fila' }, h('h1', null, nombreNeg()),
       h('button', { class: 'chip', onclick: menuUsuario }, S.sesion.usuario + ' · ' + (esAdmin() ? 'admin' : 'dependiente'))),
+    esAdmin() && tiendas().length ? h('div', { class: 'fila2', style: 'margin:4px 0' }, h('span', { style: 'font-size:13px;color:#fff' }, '🏬 Tienda:'),
+      h('select', { style: 'flex:1;max-width:240px', onchange: e => { S.tiendaSel = Number(e.target.value); LS.set('tienda', S.tiendaSel); sincronizar(); render(); } },
+        opsTiendas(true).map(o => h('option', { value: o[0], selected: String(S.tiendaSel || 0) === o[0] }, o[1])))) :
+      (!esAdmin() && S.snap && S.snap.tiendaNombre ? h('div', { style: 'font-size:13px;color:#fff;margin:2px 0' }, '🏬 ' + S.snap.tiendaNombre) : null),
     h('button', { id: 'pill', onclick: () => sincronizar().then(ok => aviso(ok ? '✔ Sincronizado' : '⚠ No se pudo conectar con el servidor.', ok ? 'ok' : 'warn')) }));
 }
 function banners() {
@@ -547,7 +566,7 @@ function informesInventarioAdmin() {
   const fila = (n, x, neg) => h('tr', null, h('td', null, neg ? h('b', null, n) : n), h('td', { class: 'n' }, fm(x.c)), h('td', { class: 'n' }, fm(x.v)), h('td', { class: 'n' }, neg ? h('b', null, fm(x.g)) : fm(x.g)));
   return [h('div', { class: 'card' }, h('h3', null, 'Resumen del inventario'),
       h('table', null, h('tr', null, h('th', null, ''), h('th', { class: 'n' }, 'A costo'), h('th', { class: 'n' }, 'A venta'), h('th', { class: 'n' }, 'Ganancia est.')),
-        fila('Tienda', R.t), fila('Almacén', R.a), fila('Total', R.tot, true)),
+        fila('Almacén', R.a), R.tiendas.map(t => fila(t.nombre, t)), fila('Total', R.tot, true)),
       h('div', { class: 'ayuda', style: 'margin-top:6px' }, 'Al ' + fdia(hoy()) + ' · ' + R.n + ' producto(s) activos.')),
     h('div', { class: 'card' }, h('h3', null, 'Guardar o enviar el inventario'),
       btnPDF('Guardar PDF en el teléfono', () => pdfInventario('guardar')),
@@ -569,11 +588,14 @@ function pantallaResumen() {
   let pt = 0; const V = vista();
   pend.forEach(o => o.lineas.forEach(l => { const p = V.prods.find(x => x.id === l.idProd); if (p) pt += l.cant * p.pv; }));
   const k = (t, v) => h('div', { class: 'kpi' }, h('small', null, t), h('b', null, v));
-  c.append(h('div', { class: 'card' }, h('h3', null, acum ? 'Resumen acumulado' : 'Resumen del ' + fdia(R.dia)),
+  c.append(h('div', { class: 'card' }, h('h3', null, (acum ? 'Resumen acumulado' : 'Resumen del ' + fdia(R.dia)) + (esAdmin() ? ' · ' + (S.snap.tiendaNombre || '') : '')),
     h('div', { class: 'grid2' }, k('Vendido', fm(R.vendido)), k('Ventas', R.ventas), k('En efectivo', fm(R.efectivo)), k('Por transferencia', fm(R.transferencias)),
       esAdmin() ? k('Retiros del punto', fm(R.retiros)) : null, esAdmin() ? k('Efectivo neto', fm(R.efectivoNeto)) : null,
       esAdmin() ? k('Ganancia', fm(R.ganancia)) : null),
     pend.length ? h('div', { class: 'ayuda', style: 'color:var(--amb)' }, '⚠ Hay ' + pend.length + ' venta(s) sin sincronizar por ≈' + fm(pt) + ' que aún no están en estos totales.') : null));
+  if (esAdmin() && !S.snap.tienda && (S.snap.consolidado || []).length > 1) c.append(h('div', { class: 'card' }, h('h3', null, 'Ventas por tienda'),
+    h('table', null, h('tr', null, h('th', null, 'Tienda'), h('th', { class: 'n' }, acum ? 'Acumulado' : 'Día'), h('th', { class: 'n' }, 'Ganancia')),
+      S.snap.consolidado.map(x => { const d = acum ? x.acum : x.dia; return h('tr', null, h('td', null, x.nombre), h('td', { class: 'n' }, fm(d.vendido)), h('td', { class: 'n' }, fm(d.ganancia))); }))));
   if (R.items.length) c.append(h('div', { class: 'card' }, h('h3', null, 'Productos vendidos'), h('table', null,
     h('tr', null, h('th', null, 'Producto'), h('th', { class: 'n' }, 'Cant.'), h('th', { class: 'n' }, 'Importe'), esAdmin() ? h('th', { class: 'n' }, 'Gan.') : null),
     R.items.map(i => h('tr', null, h('td', null, i.d), h('td', { class: 'n' }, fq(i.cant) + ' ' + i.um), h('td', { class: 'n' }, fm(i.imp)), esAdmin() ? h('td', { class: 'n' }, fm(i.gan)) : null)))));
@@ -596,18 +618,18 @@ function pantallaInventario() {
     const ps = V.prods.filter(p => p.d.toLowerCase().includes(f) && (admin ? (S.verInact || p.act) : p.act && p.st > 0));
     if (!ps.length) lst.append(h('div', { class: 'vacio' }, 'Sin productos.'));
     ps.forEach(p => {
-      const g = admin && p.costo > 0 ? Math.round((p.pv - p.costo) / p.costo * 100) : null;
-      const sub = admin ? 'Tienda ' + fq(p.st) + ' · Almacén ' + fq(p.sa) + ' ' + p.um + ' · costo ' + fm(p.costo) + (g !== null ? ' · +' + g + '%' : '') : null;
+      const g = admin && p.costo > 0 ? Math.round((p.pb - p.costo) / p.costo * 100) : null;
+      const sub = admin ? 'Almacén ' + fq(p.sa) + tiendas().map(t => ' · ' + t.nombre + ' ' + fq(p.ts && p.ts[t.id] ? p.ts[t.id].st : 0)).join('') + ' ' + p.um + ' · costo ' + fm(p.costo) + (g !== null ? ' · +' + g + '%' : '') : null;
       lst.append(h('div', { class: 'item' + (!p.act ? ' cero' : ''), onclick: admin ? () => accionesProducto(p) : null, style: admin ? 'cursor:pointer' : null },
         h('div', { class: 'g' }, h('div', { class: 'n' }, p.d, !p.act ? h('span', { class: 'tag r', style: 'margin-left:6px' }, 'inactivo') : null), h('div', { class: 's' }, sub || (fm(p.pv)))),
-        h('div', { class: 'r' }, admin ? h('b', null, fm(p.pv)) : h('b', null, fq(p.st) + ' ' + p.um))));
+        h('div', { class: 'r' }, admin ? h('b', null, fm(p.pb)) : h('b', null, fq(p.st) + ' ' + p.um))));
     });
   }
   c.append(h('div', { class: 'fila2', style: 'margin-bottom:10px' }, h('div', { style: 'flex:1' }, busca),
     admin ? h('button', { class: 'btn', onclick: nuevoProducto }, '＋ Nuevo') : null));
   if (admin) {
     c.append(h('div', { class: 'card' }, h('label', { class: 'f', style: 'display:flex;gap:8px;align-items:center;margin:0' }, h('input', { type: 'checkbox', style: 'width:auto', checked: S.verInact, onchange: e => { S.verInact = e.target.checked; pintar(); } }), 'Mostrar inactivos'),
-      h('div', { class: 'ayuda', style: 'margin-top:6px' }, 'Toque un producto para operar. El resumen de valores y los PDF están en la pestaña Resumen.')));
+      h('div', { class: 'ayuda', style: 'margin-top:6px' }, 'Toque un producto para operar. El precio que se ve es el del almacén; cada tienda tiene el suyo. Los resúmenes y PDF están en la pestaña Resumen.')));
   } else c.append(btnPDF('Inventario en PDF (WhatsApp)', pdfInventario));
   pintar(); c.append(lst);
   return c;
@@ -620,43 +642,67 @@ function nuevoProducto() {
     if (r.pendiente) return 'Sin conexión: el producto nuevo se creará al sincronizar.';
   });
 }
+const lineaTiendas = p => tiendas().map(t => t.nombre + ' ' + fq(p.ts && p.ts[t.id] ? p.ts[t.id].st : 0) + ' (' + fm(p.ts && p.ts[t.id] ? p.ts[t.id].pv : p.pb) + ')').join(' · ');
 function accionesProducto(p) {
   const b = (t, f, cl) => h('button', { class: 'btn ' + (cl || 'sec') + ' blk', style: 'margin-top:8px', onclick: ev => { ev.target.closest('.ov').remove(); f(); } }, t);
-  hoja(p.d, 'Tienda ' + fq(p.st) + ' · Almacén ' + fq(p.sa) + ' ' + p.um + ' · costo ' + fm(p.costo) + ' · venta ' + fm(p.pv),
-    h('div', null, b('Entrada al almacén (compra)', () => entradaAlmacen(p), ''), b('Autorizar traslado a la tienda', () => trasladar(p)), b('Cambiar precios', () => cambiarPrecios(p)), b('Ajustar existencia', () => ajustar(p)), b('Editar nombre / unidad / estado', () => editarProd(p))), null);
+  hoja(p.d, 'Almacén ' + fq(p.sa) + ' ' + p.um + ' (precio ' + fm(p.pb) + ') · ' + lineaTiendas(p) + ' · costo ' + fm(p.costo),
+    h('div', null, b('Entrada al almacén (compra)', () => entradaAlmacen(p), ''), b('Trasladar del almacén a una tienda', () => trasladar(p)), b('Devolver de una tienda al almacén', () => devolver(p)),
+      b('Cambiar precios (almacén o una tienda)', () => cambiarPrecios(p)), b('Ajustar existencia (almacén o una tienda)', () => ajustar(p)), b('Editar nombre / unidad / estado', () => editarProd(p))), null);
 }
 function entradaAlmacen(p) {
-  formulario('Entrada al almacén', p.d + ' · existencia total ' + fq(p.st + p.sa) + ' ' + p.um + ' · costo actual ' + fm(p.costo), [
-    { n: 'cant', t: 'Cantidad comprada (' + p.um + ')', tipo: 'number', req: true }, { n: 'costo', t: 'Precio de costo de esta compra', tipo: 'number', req: true, ayuda: 'El costo se promedia con la existencia.' },
-    { n: 'precioVenta', t: 'Precio de venta', tipo: 'number', req: true, v: p.pv || '', ayuda: 'Queda como precio de venta del producto.' }, { n: 'proveedor', t: 'Proveedor' }], 'Registrar entrada', async v => {
+  const tot = p.sa + Object.values(p.ts || {}).reduce((a, x) => a + x.st, 0);
+  formulario('Entrada al almacén', p.d + ' · existencia total ' + fq(tot) + ' ' + p.um + ' · costo actual ' + fm(p.costo), [
+    { n: 'cant', t: 'Cantidad comprada (' + p.um + ')', tipo: 'number', req: true }, { n: 'costo', t: 'Precio de costo de esta compra', tipo: 'number', req: true, ayuda: 'El costo se promedia con la existencia (almacén y tiendas).' },
+    { n: 'precioVenta', t: 'Precio de venta en el almacén', tipo: 'number', req: true, v: p.pb || '', ayuda: 'Es el precio con que el producto llega a las tiendas. Las tiendas que ya lo tienen conservan su precio.' },
+    { n: 'aplicarTodas', t: 'Cambiar también el precio en las tiendas que ya lo tienen', tipo: 'select', op: [['0', 'No'], ['1', 'Sí, en todas']], v: '0' }, { n: 'proveedor', t: 'Proveedor' }], 'Registrar entrada', async v => {
     if (!(v.cant > 0) || !(v.costo > 0) || !(v.precioVenta > 0)) return 'Cantidad, costo y precio de venta deben ser mayores que 0.';
-    v.idProd = p.id;
-    await operar(Object.assign({ tipo: 'entrada_almacen' }, v), 'Entrada de ' + fq(v.cant) + ' ' + p.um + ' de ' + p.d);
+    const o = { tipo: 'entrada_almacen', idProd: p.id, cant: v.cant, costo: v.costo, precioVenta: v.precioVenta, proveedor: v.proveedor, aplicarTodas: v.aplicarTodas === '1' };
+    await operar(o, 'Entrada de ' + fq(v.cant) + ' ' + p.um + ' de ' + p.d);
   });
 }
 function trasladar(p) {
-  formulario('Autorizar traslado a la tienda', p.d + ' · en almacén: ' + fq(p.sa) + ' ' + p.um + '. Entra al inventario de la tienda cuando el dependiente lo valide.', [
+  if (!tiendasAct().length) { aviso('No hay tiendas activas.', 'err'); return; }
+  formulario('Trasladar a una tienda', p.d + ' · en almacén: ' + fq(p.sa) + ' ' + p.um + '. Entra al inventario de la tienda cuando su dependiente lo valide, con el precio del almacén (' + fm(p.pb) + ') si es la primera vez.', [
+    { n: 'tienda', t: 'Tienda destino', tipo: 'select', op: opsTiendas(false), v: String(tiendaPorDefecto()) },
     { n: 'cant', t: 'Cantidad a trasladar', tipo: 'number', req: true }, { n: 'nota', t: 'Nota (opcional)' }], 'Autorizar', async v => {
     if (!(v.cant > 0)) return 'Cantidad no válida.';
     if (v.cant > p.sa) return 'En el almacén solo hay ' + fq(p.sa) + ' ' + p.um + '.';
-    await operar({ tipo: 'traslado', idProd: p.id, cant: v.cant, nota: v.nota }, 'Traslado de ' + fq(v.cant) + ' ' + p.um + ' de ' + p.d);
+    await operar({ tipo: 'traslado', tienda: Number(v.tienda), idProd: p.id, cant: v.cant, nota: v.nota }, 'Traslado a ' + nomT(v.tienda) + ': ' + fq(v.cant) + ' ' + p.um + ' de ' + p.d);
+  });
+}
+function devolver(p) {
+  const con = tiendas().filter(t => p.ts && p.ts[t.id] && p.ts[t.id].st > 0);
+  if (!con.length) { aviso('Ninguna tienda tiene existencia de este producto.', 'warn'); return; }
+  formulario('Devolver al almacén', p.d + ' · la existencia sale de la tienda y entra al almacén.', [
+    { n: 'tienda', t: 'Desde la tienda', tipo: 'select', op: con.map(t => [String(t.id), t.nombre + ' (hay ' + fq(p.ts[t.id].st) + ')']), v: String(con[0].id) },
+    { n: 'cant', t: 'Cantidad a devolver', tipo: 'number', req: true }, { n: 'motivo', t: 'Motivo', req: true }], 'Devolver', async v => {
+    const hay = p.ts[v.tienda] ? p.ts[v.tienda].st : 0;
+    if (!(v.cant > 0) || v.cant > hay) return 'Cantidad no válida: la tienda tiene ' + fq(hay) + ' ' + p.um + '.';
+    await operar({ tipo: 'devolver_almacen', tienda: Number(v.tienda), idProd: p.id, cant: v.cant, motivo: v.motivo }, 'Devolución de ' + p.d + ' al almacén');
   });
 }
 function cambiarPrecios(p) {
-  formulario('Precios de ' + p.d, 'Costo actual ' + fm(p.costo) + ' · venta actual ' + fm(p.pv), [
-    { n: 'costo', t: 'Precio de costo', tipo: 'number', req: true, v: p.costo }, { n: 'precioVenta', t: 'Precio de venta', tipo: 'number', req: true, v: p.pv }], 'Guardar precios', async v => {
+  formulario('Precios de ' + p.d, 'Costo ' + fm(p.costo) + ' · almacén ' + fm(p.pb) + ' · ' + tiendas().map(t => t.nombre + ' ' + fm(p.ts && p.ts[t.id] ? p.ts[t.id].pv : p.pb)).join(' · '), [
+    { n: 'donde', t: 'Precio de venta de', tipo: 'select', op: [['0', 'Almacén (precio con que llega a las tiendas)']].concat(opsTiendas(false)), v: '0' },
+    { n: 'costo', t: 'Precio de costo (igual para todos)', tipo: 'number', req: true, v: p.costo }, { n: 'precioVenta', t: 'Nuevo precio de venta', tipo: 'number', req: true, v: p.pb },
+    { n: 'aplicarTodas', t: 'Si cambia el del almacén: copiarlo a las tiendas que ya tienen el producto', tipo: 'select', op: [['0', 'No'], ['1', 'Sí']], v: '0' }], 'Guardar precios', async v => {
     if (!(v.precioVenta > 0) || v.costo < 0) return 'Precios no válidos.';
-    v.idProd = p.id;
-    await operar(Object.assign({ tipo: 'fijar_precios' }, v), 'Precios de ' + p.d);
+    await operar({ tipo: 'fijar_precios', idProd: p.id, costo: v.costo, precioVenta: v.precioVenta, tienda: Number(v.donde) || 0, aplicarTodas: v.aplicarTodas === '1' }, 'Precios de ' + p.d);
   });
 }
+const CAUSAS = ['merma', 'consumo propio', 'faltante', 'sobrante', 'rotura', 'vencimiento', 'error de conteo', 'otro'];
 function ajustar(p) {
-  formulario('Ajustar existencia', p.d + ' · tienda ' + fq(p.st) + ' · almacén ' + fq(p.sa) + ' ' + p.um, [
-    { n: 'ubicacion', t: 'Dónde', tipo: 'select', op: [['tienda', 'Tienda'], ['almacen', 'Almacén']], v: 'tienda' },
-    { n: 'nueva', t: 'Existencia correcta (cantidad real)', tipo: 'number', req: true }, { n: 'motivo', t: 'Motivo del ajuste', req: true }], 'Aplicar ajuste', async v => {
+  const tot = t => p.ts && p.ts[t] ? p.ts[t].st : 0;
+  formulario('Ajustar existencia', p.d + ' · almacén ' + fq(p.sa) + ' · ' + tiendas().map(t => t.nombre + ' ' + fq(tot(t.id))).join(' · ') + ' ' + p.um, [
+    { n: 'donde', t: 'Dónde', tipo: 'select', op: [['a', 'Almacén']].concat(tiendasAct().map(t => ['t' + t.id, t.nombre])), v: 'a' },
+    { n: 'nueva', t: 'Existencia correcta (cantidad real)', tipo: 'number', req: true },
+    { n: 'causa', t: 'Causa del ajuste', tipo: 'select', op: CAUSAS.map(c => [c, c[0].toUpperCase() + c.slice(1)]), v: 'merma' },
+    { n: 'motivo', t: 'Nota (obligatoria si la causa es "otro")', tipo: 'area' }], 'Aplicar ajuste', async v => {
     if (v.nueva < 0) return 'Cantidad no válida.';
-    v.idProd = p.id;
-    await operar(Object.assign({ tipo: 'ajuste' }, v), 'Ajuste de ' + p.d);
+    if (v.causa === 'otro' && !v.motivo) return 'Escriba una nota explicando el motivo.';
+    const o = { tipo: 'ajuste', idProd: p.id, nueva: v.nueva, causa: v.causa, motivo: v.motivo, ubicacion: v.donde === 'a' ? 'almacen' : 'tienda' };
+    if (v.donde !== 'a') o.tienda = Number(v.donde.slice(1));
+    await operar(o, 'Ajuste de ' + p.d);
   });
 }
 function editarProd(p) {
@@ -771,17 +817,19 @@ function pdfHojaConteo() {
 }
 function resumenInv() {
   const ps = vista().prods.filter(p => p.act), z = () => ({ c: 0, v: 0 });
-  const t = z(), a = z();
-  ps.forEach(p => { t.c += p.st * (p.costo || 0); t.v += p.st * p.pv; a.c += (p.sa || 0) * (p.costo || 0); a.v += (p.sa || 0) * p.pv; });
-  const tot = { c: t.c + a.c, v: t.v + a.v };
-  [t, a, tot].forEach(x => { x.c = Math.round(x.c * 100) / 100; x.v = Math.round(x.v * 100) / 100; x.g = Math.round((x.v - x.c) * 100) / 100; });
-  return { t, a, tot, n: ps.length };
+  const a = z(), tot = z(), por = tiendas().map(t => Object.assign(z(), { id: t.id, nombre: t.nombre, activa: t.activa }));
+  ps.forEach(p => {
+    a.c += (p.sa || 0) * (p.costo || 0); a.v += (p.sa || 0) * (p.pb || 0);
+    por.forEach(x => { const e = p.ts && p.ts[x.id]; if (e) { x.c += e.st * (p.costo || 0); x.v += e.st * e.pv; } });
+  });
+  tot.c = a.c + por.reduce((q, x) => q + x.c, 0); tot.v = a.v + por.reduce((q, x) => q + x.v, 0);
+  [a, tot].concat(por).forEach(x => { x.c = Math.round(x.c * 100) / 100; x.v = Math.round(x.v * 100) / 100; x.g = Math.round((x.v - x.c) * 100) / 100; });
+  return { tiendas: por.filter(x => x.activa || x.c > 0), a, tot, n: ps.length };
 }
 const lineaRes = (n, x) => n + ': costo ' + fm(x.c) + ' · venta ' + fm(x.v) + ' · ganancia ' + fm(x.g);
 function textoInventario() {
   const R = resumenInv();
-  return ['*' + nombreNeg() + '*', 'Inventario al ' + fdia(hoy()) + ' ' + isoLocal(new Date()).slice(11, 16), '',
-    lineaRes('Tienda', R.t), lineaRes('Almacén', R.a), lineaRes('TOTAL', R.tot)].join('\n');
+  return ['*' + nombreNeg() + '*', 'Inventario al ' + fdia(hoy()) + ' ' + isoLocal(new Date()).slice(11, 16), '', lineaRes('Almacén', R.a)].concat(R.tiendas.map(t => lineaRes(t.nombre, t)), [lineaRes('TOTAL', R.tot)]).join('\n');
 }
 function inventarioWhatsApp() {
   // abre WhatsApp con el resumen escrito (no necesita adjuntar nada)
@@ -789,17 +837,21 @@ function inventarioWhatsApp() {
 }
 function pdfInventario(modo) {
   const adm = esAdmin(), ps = vista().prods.filter(p => p.act && (adm || p.st > 0));
-  let vc = 0, vv = 0; ps.forEach(p => { const q = p.st + (p.sa || 0); vc += q * (p.costo || 0); vv += q * p.pv; });
-  const opc = adm
-    ? { cols: [{ t: 'Producto', w: 0.30 }, { t: 'U/M', w: 0.07, al: 'c' }, { t: 'Tienda', w: 0.12, al: 'r' }, { t: 'Almacén', w: 0.12, al: 'r' }, { t: 'Costo', w: 0.13, al: 'r' }, { t: 'Venta', w: 0.13, al: 'r' }, { t: 'Valor costo', w: 0.13, al: 'r' }],
-        filas: ps.map(p => [p.d, p.um, fq(p.st), fq(p.sa), fm(p.costo), fm(p.pv), fm((p.st + p.sa) * p.costo)]),
-        pie: ['Valor total a costo: ' + fm(vc) + '   ·   a venta: ' + fm(vv) + '   ·   ganancia estimada: ' + fm(vv - vc)] }
-    : { cols: [{ t: 'Producto', w: 0.52 }, { t: 'U/M', w: 0.10, al: 'c' }, { t: 'Existencia', w: 0.19, al: 'r' }, { t: 'Precio', w: 0.19, al: 'r' }],
-        filas: ps.map(p => [p.d, p.um, fq(p.st), fm(p.pv)]), pie: [] };
-  const R = resumenInv();
-  const lin = adm ? cabPDF().concat(['RESUMEN', lineaRes('Tienda', R.t), lineaRes('Almacén', R.a), lineaRes('TOTAL', R.tot)]) : cabPDF();
-  const b = crearPDF(Object.assign({ titulo: adm ? 'Inventario: tienda y almacén' : 'Inventario de la tienda', lineas: lin }, opc));
-  return entregarPDF(b, 'inventario_' + hoy() + '.pdf', 'Inventario', modo === 'guardar');
+  let opc;
+  if (adm) {
+    const R = resumenInv(), ts = R.tiendas, w = 0.64 / (ts.length + 2);
+    const q = (p, id) => p.ts && p.ts[id] ? p.ts[id].st : 0;
+    opc = { cols: [{ t: 'Producto', w: 0.30 }, { t: 'U/M', w: 0.06, al: 'c' }, { t: 'Almacén', w, al: 'r' }].concat(ts.map(t => ({ t: t.nombre, w, al: 'r' })), [{ t: 'Costo', w, al: 'r' }]),
+      filas: ps.map(p => [p.d, p.um, fq(p.sa)].concat(ts.map(t => fq(q(p, t.id))), [fm(p.costo)])),
+      pie: ['Valor total a costo: ' + fm(R.tot.c) + '   ·   a venta: ' + fm(R.tot.v) + '   ·   ganancia estimada: ' + fm(R.tot.g)] };
+    opc.lineas = cabPDF().concat(['RESUMEN', lineaRes('Almacén', R.a)], ts.map(t => lineaRes(t.nombre, t)), [lineaRes('TOTAL', R.tot)]);
+    opc.titulo = 'Inventario: almacén y tiendas';
+  } else {
+    opc = { titulo: 'Inventario de la tienda', lineas: cabPDF(),
+      cols: [{ t: 'Producto', w: 0.52 }, { t: 'U/M', w: 0.10, al: 'c' }, { t: 'Existencia', w: 0.19, al: 'r' }, { t: 'Precio', w: 0.19, al: 'r' }],
+      filas: ps.map(p => [p.d, p.um, fq(p.st), fm(p.pv)]), pie: [] };
+  }
+  return entregarPDF(crearPDF(opc), 'inventario_' + hoy() + '.pdf', 'Inventario', modo === 'guardar');
 }
 function pdfInforme(inf) {
   const adm = esAdmin();
@@ -834,7 +886,7 @@ function listaInformes() {
   const w = h('div', null, h('h2', { class: 'sec' }, 'Informes de diferencias emitidos'));
   if (!inf.length) { w.append(h('div', { class: 'card vacio' }, 'Aún no se ha emitido ningún informe.')); return w; }
   w.append(h('div', { class: 'card' }, inf.map(x => h('div', { class: 'item', style: 'cursor:pointer', onclick: () => verInforme(x) },
-    h('div', { class: 'g' }, h('div', { class: 'n' }, 'Cierre del ' + fdia(x.dia) + ' · ' + hora(x.fecha)), h('div', { class: 's' }, x.items.length + ' producto(s) con diferencia · revisó ' + x.revisadoPor)),
+    h('div', { class: 'g' }, h('div', { class: 'n' }, (esAdmin() && x.tn ? x.tn + ' · ' : '') + 'Cierre del ' + fdia(x.dia) + ' · ' + hora(x.fecha)), h('div', { class: 's' }, x.items.length + ' producto(s) con diferencia · revisó ' + x.revisadoPor)),
     h('div', { class: 'r' }, x.faltante > 0 ? h('div', { class: 'dif-n' }, '− ' + fm(x.faltante)) : null, x.sobrante > 0 ? h('div', { class: 'dif-p' }, '+ ' + fm(x.sobrante)) : null)))));
   return w;
 }
@@ -886,7 +938,7 @@ function pantallaControl() {
   const V = vista();
   const c = h('div', null, h('h2', { class: 'sec' }, 'Traslados pendientes de validar en la tienda'));
   if (!V.traslados.length) c.append(h('div', { class: 'card vacio' }, 'No hay traslados pendientes.'));
-  else c.append(h('div', { class: 'card' }, V.traslados.map(t => h('div', { class: 'item' }, h('div', { class: 'g' }, h('div', { class: 'n' }, t.d), h('div', { class: 's' }, fq(t.cant) + ' ' + t.um + ' · ' + fdia((t.fecha || '').slice(0, 10)) + (t.nota ? ' · ' + t.nota : ''))),
+  else c.append(h('div', { class: 'card' }, V.traslados.map(t => h('div', { class: 'item' }, h('div', { class: 'g' }, h('div', { class: 'n' }, t.d), h('div', { class: 's' }, '→ ' + (t.tn || '') + ' · ' + fq(t.cant) + ' ' + t.um + ' · ' + fdia((t.fecha || '').slice(0, 10)) + (t.nota ? ' · ' + t.nota : ''))),
     h('button', { class: 'btn peq pel', onclick: async () => { if (await confirmar('Anular traslado', 'El producto vuelve al almacén. ¿Anular?', 'Anular', true)) operar({ tipo: 'anular_traslado', idTraslado: t.id }, 'Traslado anulado'); } }, 'Anular')))));
   c.append(h('h2', { class: 'sec' }, 'Cierres del punto por revisar'));
   const yaRev = new Set(pendientesDe('revisar_cierre').map(o => o.idCierre));
@@ -894,9 +946,9 @@ function pantallaControl() {
   if (!cs.length) c.append(h('div', { class: 'card vacio' }, 'No hay cierres pendientes de revisión.'));
   cs.forEach(ci => {
     const difs = ci.lista.filter(x => x.dif !== 0);
-    const val = x => { const p = vista().prods.find(q => q.id === x.id); return p ? x.dif * p.pv : 0; };
+    const val = x => { const p = vista().prods.find(q => q.id === x.id); return p ? x.dif * (p.ts && p.ts[ci.t] ? p.ts[ci.t].pv : p.pv) : 0; };
     const fal = difs.filter(x => x.dif < 0).reduce((a, x) => a - val(x), 0), sob = difs.filter(x => x.dif > 0).reduce((a, x) => a + val(x), 0);
-    c.append(h('div', { class: 'card' }, h('h3', null, '🔔 Cierre del ' + fdia(ci.dia) + ' · ' + hora(ci.fecha)), h('div', { class: 'ayuda' }, 'Contó: ' + ci.usuario + ' · vendido ese día ' + fm(ci.vendido) + ' · ' + ci.lista.length + ' producto(s) contados · ' + difs.length + ' con diferencia'),
+    c.append(h('div', { class: 'card' }, h('h3', null, '🔔 ' + (ci.tn || '') + ' · cierre del ' + fdia(ci.dia) + ' · ' + hora(ci.fecha)), h('div', { class: 'ayuda' }, 'Contó: ' + ci.usuario + ' · vendido ese día ' + fm(ci.vendido) + ' · ' + ci.lista.length + ' producto(s) contados · ' + difs.length + ' con diferencia'),
       difs.length ? h('table', { style: 'margin-top:8px' }, h('tr', null, h('th', null, 'Producto'), h('th', { class: 'n' }, 'Sistema'), h('th', { class: 'n' }, 'Contado'), h('th', { class: 'n' }, 'Dif.'), h('th', { class: 'n' }, 'Valor')),
         difs.map(x => h('tr', null, h('td', null, x.d), h('td', { class: 'n' }, fq(x.sis)), h('td', { class: 'n' }, fq(x.cont)), h('td', { class: 'n ' + (x.dif < 0 ? 'dif-n' : 'dif-p') }, (x.dif > 0 ? '+' : '') + fq(x.dif)), h('td', { class: 'n' }, fm(val(x)))))) : h('div', { class: 'ayuda' }, 'Sin diferencias.'),
       difs.length ? h('div', { class: 'ayuda', style: 'margin-top:6px' }, 'Faltante a precio de venta: ' + fm(fal) + ' · Sobrante: ' + fm(sob)) : null,
@@ -920,9 +972,15 @@ function pantallaMas() {
       await operar({ tipo: 'fijar_nombre', nombre: v.nombre }, 'Nombre del punto actualizado');
     }) }, 'Cambiar'))),
     h('h2', { class: 'sec' }, 'Operaciones'), bt('💵 Retiro del punto', retiroPunto), bt('📈 Ventas por rango de fechas y ganancias', consultaRango),
+    h('h2', { class: 'sec' }, 'Tiendas'));
+  c.append(h('div', { class: 'card' }, tiendas().map(t => h('div', { class: 'item' }, h('div', { class: 'g' }, h('div', { class: 'n' }, t.nombre), h('div', { class: 's' }, t.activa ? 'Activa' : 'Desactivada')),
+    h('button', { class: 'btn peq sec', onclick: () => editarTienda(t) }, 'Editar'))),
+    h('div', { class: 'ayuda', style: 'margin-top:6px' }, 'Cada tienda tiene su propio inventario, precios, cierres y dependientes. El almacén es común y desde él se trasladan los productos.'),
+    h('button', { class: 'btn blk', style: 'margin-top:10px', onclick: nuevaTienda }, '＋ Nueva tienda')),
     h('h2', { class: 'sec' }, 'Usuarios'));
   const us = (S.snap.usuarios || []);
-  c.append(h('div', { class: 'card' }, us.map(u => h('div', { class: 'item' }, h('div', { class: 'g' }, h('div', { class: 'n' }, u.usuario), h('div', { class: 's' }, u.rol + (u.activo ? '' : ' · desactivado'))),
+  c.append(h('div', { class: 'card' }, us.map(u => h('div', { class: 'item' }, h('div', { class: 'g' }, h('div', { class: 'n' }, u.usuario), h('div', { class: 's' }, u.rol + (u.tn ? ' · ' + u.tn : '') + (u.activo ? '' : ' · desactivado'))),
+    u.rol === 'dependiente' ? h('button', { class: 'btn peq sec', onclick: () => cambiarTiendaUsuario(u) }, 'Tienda') : null,
     h('button', { class: 'btn peq sec', onclick: () => cambiarClave(u.usuario) }, 'Clave'),
     h('button', { class: 'btn peq ' + (u.activo ? 'pel' : ''), onclick: () => operar({ tipo: 'estado_usuario', usuario: u.usuario, activo: !u.activo }, (u.activo ? 'Desactivado ' : 'Activado ') + u.usuario) }, u.activo ? 'Desactivar' : 'Activar'))),
     h('button', { class: 'btn blk', style: 'margin-top:10px', onclick: nuevoUsuario }, '＋ Nuevo usuario')));
@@ -952,26 +1010,45 @@ async function vaciarBase() {
       h('a', { href: r.respaldo.url, target: '_blank', rel: 'noopener', class: 'btn blk', style: 'display:block;text-align:center;text-decoration:none' }, 'Abrir la copia de seguridad')), null);
   });
 }
+function nuevaTienda() {
+  formulario('Nueva tienda', 'Empieza sin productos: se los traslada desde el almacén.', [{ n: 'nombre', t: 'Nombre de la tienda', req: true }], 'Crear tienda', async v => {
+    if (v.nombre.length < 2 || v.nombre.length > 40) return 'El nombre debe tener entre 2 y 40 letras.';
+    await operar({ tipo: 'crear_tienda', nombre: v.nombre }, 'Tienda creada: ' + v.nombre);
+  });
+}
+function editarTienda(t) {
+  formulario('Editar tienda', 'Para desactivar una tienda debe estar sin existencias (devuélvalas al almacén) y sin traslados pendientes.', [{ n: 'nombre', t: 'Nombre', req: true, v: t.nombre },
+    { n: 'activa', t: 'Estado', tipo: 'select', op: [['1', 'Activa'], ['0', 'Desactivada']], v: t.activa ? '1' : '0' }], 'Guardar', async v => {
+    const r = await operar({ tipo: 'editar_tienda', idTienda: t.id, nombre: v.nombre, activa: v.activa === '1' }, 'Tienda actualizada: ' + v.nombre);
+    if (r && r.ok === false) return r.msg;
+  });
+}
+function cambiarTiendaUsuario(u) {
+  formulario('Tienda de ' + u.usuario, 'Cada dependiente trabaja en una sola tienda.', [{ n: 'tienda', t: 'Tienda', tipo: 'select', op: opsTiendas(false), v: String(u.tienda) }], 'Guardar', async v => {
+    await operar({ tipo: 'asignar_tienda', usuario: u.usuario, idTienda: Number(v.tienda) }, u.usuario + ' ahora trabaja en ' + nomT(v.tienda));
+  });
+}
 function retiroPunto() {
-  formulario('Retiro del punto', 'Dinero que se saca del efectivo vendido. Se descuenta del efectivo neto del día.', [{ n: 'importe', t: 'Importe', tipo: 'number', req: true }, { n: 'concepto', t: 'Concepto (para qué es)', req: true }], 'Registrar retiro', async v => {
+  formulario('Retiro del punto', 'Dinero que se saca del efectivo vendido. Se descuenta del efectivo neto del día.', [{ n: 'tienda', t: 'Del punto de la tienda', tipo: 'select', op: opsTiendas(false), v: String(tiendaPorDefecto()) }, { n: 'importe', t: 'Importe', tipo: 'number', req: true }, { n: 'concepto', t: 'Concepto (para qué es)', req: true }], 'Registrar retiro', async v => {
     if (!(v.importe > 0)) return 'Importe no válido.';
-    await operar({ tipo: 'retiro_punto', importe: v.importe, concepto: v.concepto }, 'Retiro del punto ' + fm(v.importe));
+    await operar({ tipo: 'retiro_punto', tienda: Number(v.tienda), importe: v.importe, concepto: v.concepto }, 'Retiro del punto ' + fm(v.importe));
   });
 }
 function nuevoUsuario() {
   formulario('Nuevo usuario', null, [{ n: 'usuario', t: 'Nombre de usuario (3 a 20, sin espacios)', req: true }, { n: 'rol', t: 'Rol', tipo: 'select', op: [['dependiente', 'Dependiente'], ['admin', 'Administrador']], v: 'dependiente' },
+    { n: 'tienda', t: 'Tienda (solo dependientes)', tipo: 'select', op: opsTiendas(false), v: String(tiendaPorDefecto()) },
     { n: 'clave', t: 'Clave', tipo: 'password', im: 'numeric', req: true }], 'Crear usuario', async v => {
     if (!/^[A-Za-z0-9._-]{3,20}$/.test(v.usuario)) return 'Usuario no válido.';
     if (v.clave.length < 4) return 'La clave debe tener al menos 4 caracteres.';
     const token = await tokenDe(v.usuario, v.clave);
-    await operar({ tipo: 'crear_usuario', usuario: v.usuario, rol: v.rol, token }, 'Usuario ' + v.usuario + ' creado');
+    await operar({ tipo: 'crear_usuario', usuario: v.usuario, rol: v.rol, token, idTienda: Number(v.tienda) }, 'Usuario ' + v.usuario + ' creado');
   });
 }
 function consultaRango() {
   const d = hoy(), ini = d.slice(0, 8) + '01';
-  formulario('Ventas por rango', 'Requiere conexión con el servidor.', [{ n: 'desde', t: 'Desde', tipo: 'date', v: ini, req: true }, { n: 'hasta', t: 'Hasta', tipo: 'date', v: d, req: true }], 'Consultar', async v => {
+  formulario('Ventas por rango', 'Requiere conexión con el servidor.', [{ n: 'tienda', t: 'Tienda', tipo: 'select', op: opsTiendas(true), v: String(S.tiendaSel || 0) }, { n: 'desde', t: 'Desde', tipo: 'date', v: ini, req: true }, { n: 'hasta', t: 'Hasta', tipo: 'date', v: d, req: true }], 'Consultar', async v => {
     try {
-      const r = await pedir({ accion: 'rango', usuario: S.sesion.usuario, token: S.sesion.token, desde: v.desde, hasta: v.hasta }, 20000);
+      const r = await pedir({ accion: 'rango', usuario: S.sesion.usuario, token: S.sesion.token, desde: v.desde, hasta: v.hasta, tienda: Number(v.tienda) }, 20000);
       if (!r.ok) return r.error || 'No se pudo consultar.';
       mostrarRango(r.rango);
     } catch (e) { return 'Sin conexión con el servidor.'; }

@@ -1,5 +1,5 @@
 // Guarda la app en el teléfono para que abra aunque no haya internet.
-const VERSION = 'punto-v5';
+const VERSION = 'punto-v7';
 const ARCHIVOS = ['./', './index.html', './config.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(VERSION).then(c => c.addAll(ARCHIVOS)).then(() => self.skipWaiting()));
