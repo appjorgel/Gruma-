@@ -592,8 +592,8 @@ function pantallaResumen() {
     h('div', { class: 'grid2' }, k('Vendido', fm(R.vendido)), k('Ventas', R.ventas), k('En efectivo', fm(R.efectivo)), k('Por transferencia', fm(R.transferencias)),
       esAdmin() ? k('Retiros del punto', fm(R.retiros)) : null, esAdmin() ? k('Efectivo neto', fm(R.efectivoNeto)) : null,
       R.ganancia !== undefined ? k('Ganancia bruta', fm(R.ganancia)) : null, R.gastos !== undefined ? k('Otros gastos', fm(R.gastos)) : null, R.neta !== undefined ? k('Ganancia neta', fm(R.neta)) : null,
-      !esAdmin() && R.miParte !== undefined && S.snap.porciento > 0 ? k('Su parte (' + S.snap.porciento + '% de la neta)', fm(R.miParte)) : null),
-    !esAdmin() && R.miParte !== undefined && S.snap.porciento > 0 ? h('div', { class: 'ayuda' }, acum ? 'Su parte acumulada entre cierres: ' + fm(R.miParte) + ' (' + S.snap.porciento + '% de la ganancia neta).' : 'Su parte de este día: ' + fm(R.miParte) + '.') : null,
+      !esAdmin() && R.aRepartir !== undefined && S.snap.porciento > 0 ? k('A repartir (' + S.snap.porciento + '% de la neta)', fm(R.aRepartir)) : null),
+    !esAdmin() && R.aRepartir !== undefined && S.snap.porciento > 0 ? h('div', { class: 'ayuda' }, acum ? 'A repartir entre los dependientes, acumulado entre cierres: ' + fm(R.aRepartir) + ' (' + S.snap.porciento + '% de la ganancia neta).' : 'A repartir entre los dependientes este día: ' + fm(R.aRepartir) + '.') : null,
     pend.length ? h('div', { class: 'ayuda', style: 'color:var(--amb)' }, '⚠ Hay ' + pend.length + ' venta(s) sin sincronizar por ≈' + fm(pt) + ' que aún no están en estos totales.') : null));
   if (esAdmin() && !S.snap.tienda && (S.snap.consolidado || []).length > 1) c.append(h('div', { class: 'card' }, h('h3', null, 'Ventas por tienda'),
     h('table', null, h('tr', null, h('th', null, 'Tienda'), h('th', { class: 'n' }, acum ? 'Acumulado' : 'Día'), h('th', { class: 'n' }, 'Ganancia')),
@@ -979,15 +979,14 @@ function pantallaMas() {
     }) }, 'Cambiar'))),
     h('h2', { class: 'sec' }, 'Operaciones'), bt('💵 Retiro del punto', retiroPunto), bt('🧾 Otros gastos de una tienda (ONAT, multas, deterioro…)', registrarGasto), bt('📑 Informe de cierres por tienda', informeCierres), bt('📈 Ventas por rango de fechas y ganancias', consultaRango),
     h('h2', { class: 'sec' }, 'Tiendas'));
-  c.append(h('div', { class: 'card' }, tiendas().map(t => h('div', { class: 'item' }, h('div', { class: 'g' }, h('div', { class: 'n' }, t.nombre), h('div', { class: 's' }, t.activa ? 'Activa' : 'Desactivada')),
-    h('button', { class: 'btn peq sec', onclick: () => editarTienda(t) }, 'Editar'))),
+  c.append(h('div', { class: 'card' }, tiendas().map(t => h('div', { class: 'item' }, h('div', { class: 'g' }, h('div', { class: 'n' }, t.nombre), h('div', { class: 's' }, (t.activa ? 'Activa' : 'Desactivada') + ' · dependientes ' + (t.verG ? 'ven la ganancia' : 'no ven la ganancia') + (t.pct ? ' · reparto ' + t.pct + '%' : ''))),
+    h('button', { class: 'btn peq sec', onclick: () => gananciaTienda(t) }, 'Ganancia'), h('button', { class: 'btn peq sec', onclick: () => editarTienda(t) }, 'Editar'))),
     h('div', { class: 'ayuda', style: 'margin-top:6px' }, 'Cada tienda tiene su propio inventario, precios, cierres y dependientes. El almacén es común y desde él se trasladan los productos.'),
     h('button', { class: 'btn blk', style: 'margin-top:10px', onclick: nuevaTienda }, '＋ Nueva tienda')),
     h('h2', { class: 'sec' }, 'Usuarios'));
   const us = (S.snap.usuarios || []);
-  c.append(h('div', { class: 'card' }, us.map(u => h('div', { class: 'item' }, h('div', { class: 'g' }, h('div', { class: 'n' }, u.usuario), h('div', { class: 's' }, u.rol + (u.tn ? ' · ' + u.tn : '') + (u.rol === 'dependiente' ? (u.verG ? ' · ve ganancia' : ' · no ve ganancia') + (u.pct ? ' · ' + u.pct + '%' : '') : '') + (u.activo ? '' : ' · desactivado'))),
+  c.append(h('div', { class: 'card' }, us.map(u => h('div', { class: 'item' }, h('div', { class: 'g' }, h('div', { class: 'n' }, u.usuario), h('div', { class: 's' }, u.rol + (u.tn ? ' · ' + u.tn : '') + (u.activo ? '' : ' · desactivado'))),
     u.rol === 'dependiente' ? h('button', { class: 'btn peq sec', onclick: () => cambiarTiendaUsuario(u) }, 'Tienda') : null,
-    u.rol === 'dependiente' ? h('button', { class: 'btn peq sec', onclick: () => gananciaUsuario(u) }, 'Ganancia') : null,
     h('button', { class: 'btn peq sec', onclick: () => cambiarClave(u.usuario) }, 'Clave'),
     h('button', { class: 'btn peq ' + (u.activo ? 'pel' : ''), onclick: () => operar({ tipo: 'estado_usuario', usuario: u.usuario, activo: !u.activo }, (u.activo ? 'Desactivado ' : 'Activado ') + u.usuario) }, u.activo ? 'Desactivar' : 'Activar'))),
     h('button', { class: 'btn blk', style: 'margin-top:10px', onclick: nuevoUsuario }, '＋ Nuevo usuario')));
@@ -1030,12 +1029,12 @@ function editarTienda(t) {
     if (r && r.ok === false) return r.msg;
   });
 }
-function gananciaUsuario(u) {
-  formulario('Ganancia de ' + u.usuario, 'Decida si este dependiente ve, en su Resumen, la ganancia bruta, los otros gastos y la ganancia neta, y qué porcentaje de la ganancia neta le corresponde (se acumula entre cierres).', [
-    { n: 'ver', t: '¿Puede ver la ganancia?', tipo: 'select', op: [['1', 'Sí'], ['0', 'No']], v: u.verG ? '1' : '0' },
-    { n: 'pct', t: 'Porcentaje de la ganancia neta que le corresponde (%)', tipo: 'number', v: u.pct || 0, ayuda: 'Ponga 0 si no le corresponde nada. Solo lo ve si "puede ver la ganancia" es Sí.' }], 'Guardar', async v => {
+function gananciaTienda(t) {
+  formulario('Ganancia en ' + t.nombre, 'Los dependientes de esta tienda trabajan juntos. Decida si ven en su Resumen la ganancia bruta, los otros gastos y la ganancia neta, y qué porcentaje de la ganancia neta se reparte entre ellos (se acumula entre cierres).', [
+    { n: 'ver', t: '¿Pueden ver la ganancia?', tipo: 'select', op: [['1', 'Sí'], ['0', 'No']], v: t.verG ? '1' : '0' },
+    { n: 'pct', t: 'Porcentaje de la ganancia neta a repartir (%)', tipo: 'number', v: t.pct || 0, ayuda: 'Ponga 0 si no hay reparto. Solo lo ven si "pueden ver la ganancia" es Sí.' }], 'Guardar', async v => {
     if (!(v.pct >= 0) || v.pct > 100) return 'El porcentaje debe estar entre 0 y 100.';
-    await operar({ tipo: 'config_dependiente', usuario: u.usuario, verGanancia: v.ver === '1', porciento: v.pct }, 'Ganancia de ' + u.usuario + ' configurada');
+    await operar({ tipo: 'config_tienda', idTienda: t.id, verGanancia: v.ver === '1', porciento: v.pct }, 'Ganancia configurada en ' + t.nombre);
   });
 }
 function cambiarTiendaUsuario(u) {
