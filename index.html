@@ -386,7 +386,7 @@ function barraSuperior() {
     h('div', { class: 'fila' }, h('h1', null, nombreNeg()),
       h('button', { class: 'chip', onclick: menuUsuario }, S.sesion.usuario + ' · ' + (esAdmin() ? 'admin' : 'dependiente'))),
     esAdmin() && tiendas().length ? h('div', { class: 'fila2', style: 'margin:4px 0' }, h('span', { style: 'font-size:13px;color:#fff' }, '🏬 Tienda:'),
-      h('select', { style: 'flex:1;max-width:240px', onchange: e => { S.tiendaSel = Number(e.target.value); LS.set('tienda', S.tiendaSel); sincronizar(); render(); } },
+      h('select', { style: 'flex:1;max-width:240px;color:#123;background:#fff', onchange: e => { S.tiendaSel = Number(e.target.value); LS.set('tienda', S.tiendaSel); sincronizar(); render(); } },
         opsTiendas(true).map(o => h('option', { value: o[0], selected: String(S.tiendaSel || 0) === o[0] }, o[1])))) :
       (!esAdmin() && S.snap && S.snap.tiendaNombre ? h('div', { style: 'font-size:13px;color:#fff;margin:2px 0' }, '🏬 ' + S.snap.tiendaNombre) : null),
     h('button', { id: 'pill', onclick: () => sincronizar().then(ok => aviso(ok ? '✔ Sincronizado' : '⚠ No se pudo conectar con el servidor.', ok ? 'ok' : 'warn')) }));
