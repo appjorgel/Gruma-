@@ -591,7 +591,9 @@ function pantallaResumen() {
   c.append(h('div', { class: 'card' }, h('h3', null, (acum ? 'Resumen acumulado' : 'Resumen del ' + fdia(R.dia)) + (esAdmin() ? ' · ' + (S.snap.tiendaNombre || '') : '')),
     h('div', { class: 'grid2' }, k('Vendido', fm(R.vendido)), k('Ventas', R.ventas), k('En efectivo', fm(R.efectivo)), k('Por transferencia', fm(R.transferencias)),
       esAdmin() ? k('Retiros del punto', fm(R.retiros)) : null, esAdmin() ? k('Efectivo neto', fm(R.efectivoNeto)) : null,
-      esAdmin() ? k('Ganancia (ventas − costo)', fm(R.ganancia)) : null, esAdmin() ? k('Otros gastos', fm(R.gastos || 0)) : null, esAdmin() ? k('Ganancia neta', fm(R.neta !== undefined ? R.neta : R.ganancia)) : null),
+      R.ganancia !== undefined ? k('Ganancia bruta', fm(R.ganancia)) : null, R.gastos !== undefined ? k('Otros gastos', fm(R.gastos)) : null, R.neta !== undefined ? k('Ganancia neta', fm(R.neta)) : null,
+      !esAdmin() && R.miParte !== undefined && S.snap.porciento > 0 ? k('Su parte (' + S.snap.porciento + '% de la neta)', fm(R.miParte)) : null),
+    !esAdmin() && R.miParte !== undefined && S.snap.porciento > 0 ? h('div', { class: 'ayuda' }, acum ? 'Su parte acumulada entre cierres: ' + fm(R.miParte) + ' (' + S.snap.porciento + '% de la ganancia neta).' : 'Su parte de este día: ' + fm(R.miParte) + '.') : null,
     pend.length ? h('div', { class: 'ayuda', style: 'color:var(--amb)' }, '⚠ Hay ' + pend.length + ' venta(s) sin sincronizar por ≈' + fm(pt) + ' que aún no están en estos totales.') : null));
   if (esAdmin() && !S.snap.tienda && (S.snap.consolidado || []).length > 1) c.append(h('div', { class: 'card' }, h('h3', null, 'Ventas por tienda'),
     h('table', null, h('tr', null, h('th', null, 'Tienda'), h('th', { class: 'n' }, acum ? 'Acumulado' : 'Día'), h('th', { class: 'n' }, 'Ganancia')),
@@ -601,10 +603,10 @@ function pantallaResumen() {
     R.items.map(i => h('tr', null, h('td', null, i.d), h('td', { class: 'n' }, fq(i.cant) + ' ' + i.um), h('td', { class: 'n' }, fm(i.imp)), esAdmin() ? h('td', { class: 'n' }, fm(i.gan)) : null)))));
   if (R.transf.length) c.append(h('div', { class: 'card' }, h('h3', null, 'Transferencias recibidas'), R.transf.map(t => h('div', { class: 'item' }, h('div', { class: 'g' }, h('div', { class: 'n' }, (t.nro ? 'Operación ' + t.nro : 'Transferencia')), h('div', { class: 's' }, 'Tel. ' + t.tel + ' · ' + hora(t.fecha) + (t.mixto ? ' · pago mixto, total ' + fm(t.total) : ''))), h('div', { class: 'r' }, fm(t.importe))))));
   if (esAdmin() && R.listaRetiros.length) c.append(h('div', { class: 'card' }, h('h3', null, 'Retiros del punto'), R.listaRetiros.map(t => h('div', { class: 'item' }, h('div', { class: 'g' }, h('div', { class: 'n' }, t.concepto), h('div', { class: 's' }, t.usuario)), h('div', { class: 'r' }, fm(t.importe))))));
-  if (esAdmin() && (R.listaGastos || []).length) c.append(h('div', { class: 'card' }, h('h3', null, 'Otros gastos'), R.listaGastos.map(g => h('div', { class: 'item' },
+  if ((R.listaGastos || []).length) c.append(h('div', { class: 'card' }, h('h3', null, 'Otros gastos'), R.listaGastos.map(g => h('div', { class: 'item' },
     h('div', { class: 'g' }, h('div', { class: 'n' }, (TIPO_G[g.tipo] || g.tipo) + ' · ' + g.concepto), h('div', { class: 's' }, (S.snap.tienda ? '' : g.tn + ' · ') + fdia((g.fecha || '').slice(0, 10)))),
     h('div', { class: 'r' }, h('b', null, fm(g.importe))),
-    acum ? h('button', { class: 'btn peq sec', onclick: async () => { if (await confirmar('Anular gasto', 'Se anula el gasto de ' + fm(g.importe) + ' (solo es posible mientras no haya cierre).', 'Anular', true)) operar({ tipo: 'anular_gasto', idGasto: g.id }, 'Gasto anulado'); } }, 'Anular') : null))));
+    acum && esAdmin() ? h('button', { class: 'btn peq sec', onclick: async () => { if (await confirmar('Anular gasto', 'Se anula el gasto de ' + fm(g.importe) + ' (solo es posible mientras no haya cierre).', 'Anular', true)) operar({ tipo: 'anular_gasto', idGasto: g.id }, 'Gasto anulado'); } }, 'Anular') : null))));
   if (esAdmin()) c.append(...informesInventarioAdmin());
   return c;
 }
@@ -983,8 +985,9 @@ function pantallaMas() {
     h('button', { class: 'btn blk', style: 'margin-top:10px', onclick: nuevaTienda }, '＋ Nueva tienda')),
     h('h2', { class: 'sec' }, 'Usuarios'));
   const us = (S.snap.usuarios || []);
-  c.append(h('div', { class: 'card' }, us.map(u => h('div', { class: 'item' }, h('div', { class: 'g' }, h('div', { class: 'n' }, u.usuario), h('div', { class: 's' }, u.rol + (u.tn ? ' · ' + u.tn : '') + (u.activo ? '' : ' · desactivado'))),
+  c.append(h('div', { class: 'card' }, us.map(u => h('div', { class: 'item' }, h('div', { class: 'g' }, h('div', { class: 'n' }, u.usuario), h('div', { class: 's' }, u.rol + (u.tn ? ' · ' + u.tn : '') + (u.rol === 'dependiente' ? (u.verG ? ' · ve ganancia' : ' · no ve ganancia') + (u.pct ? ' · ' + u.pct + '%' : '') : '') + (u.activo ? '' : ' · desactivado'))),
     u.rol === 'dependiente' ? h('button', { class: 'btn peq sec', onclick: () => cambiarTiendaUsuario(u) }, 'Tienda') : null,
+    u.rol === 'dependiente' ? h('button', { class: 'btn peq sec', onclick: () => gananciaUsuario(u) }, 'Ganancia') : null,
     h('button', { class: 'btn peq sec', onclick: () => cambiarClave(u.usuario) }, 'Clave'),
     h('button', { class: 'btn peq ' + (u.activo ? 'pel' : ''), onclick: () => operar({ tipo: 'estado_usuario', usuario: u.usuario, activo: !u.activo }, (u.activo ? 'Desactivado ' : 'Activado ') + u.usuario) }, u.activo ? 'Desactivar' : 'Activar'))),
     h('button', { class: 'btn blk', style: 'margin-top:10px', onclick: nuevoUsuario }, '＋ Nuevo usuario')));
@@ -1025,6 +1028,14 @@ function editarTienda(t) {
     { n: 'activa', t: 'Estado', tipo: 'select', op: [['1', 'Activa'], ['0', 'Desactivada']], v: t.activa ? '1' : '0' }], 'Guardar', async v => {
     const r = await operar({ tipo: 'editar_tienda', idTienda: t.id, nombre: v.nombre, activa: v.activa === '1' }, 'Tienda actualizada: ' + v.nombre);
     if (r && r.ok === false) return r.msg;
+  });
+}
+function gananciaUsuario(u) {
+  formulario('Ganancia de ' + u.usuario, 'Decida si este dependiente ve, en su Resumen, la ganancia bruta, los otros gastos y la ganancia neta, y qué porcentaje de la ganancia neta le corresponde (se acumula entre cierres).', [
+    { n: 'ver', t: '¿Puede ver la ganancia?', tipo: 'select', op: [['1', 'Sí'], ['0', 'No']], v: u.verG ? '1' : '0' },
+    { n: 'pct', t: 'Porcentaje de la ganancia neta que le corresponde (%)', tipo: 'number', v: u.pct || 0, ayuda: 'Ponga 0 si no le corresponde nada. Solo lo ve si "puede ver la ganancia" es Sí.' }], 'Guardar', async v => {
+    if (!(v.pct >= 0) || v.pct > 100) return 'El porcentaje debe estar entre 0 y 100.';
+    await operar({ tipo: 'config_dependiente', usuario: u.usuario, verGanancia: v.ver === '1', porciento: v.pct }, 'Ganancia de ' + u.usuario + ' configurada');
   });
 }
 function cambiarTiendaUsuario(u) {
